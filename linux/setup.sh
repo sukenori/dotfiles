@@ -63,6 +63,13 @@ EOF
   sudo service docker restart || sudo systemctl restart docker
 
 fi
+# VS Code Dev Containers からも sudo なしで Docker を操作できるようにする
+# docker グループはホストの root 相当の操作権限を持つ
+TARGET_USER="${SUDO_USER:-$(id -un)}"
+sudo groupadd --force docker
+sudo usermod -aG docker "$TARGET_USER"
+
+echo "Docker の権限設定が完了しました。初回は VS Code を閉じ、WSL を再起動してください。"
 
 # 最新化済み dotfiles から base image を通常 user として build する。
 sudo docker build -t base-image -f "$SCRIPT_DIR/Dockerfile" "$SCRIPT_DIR"
