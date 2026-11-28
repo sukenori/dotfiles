@@ -22,6 +22,8 @@ if [ -n "${LS_COLORS:-}" ]; then
   zstyle ':completion:*' list-colors "${(s.:.)LS_COLORS}"
 fi
 
+
+
 # fzf のキーバインドと補完を有効にする
 # 主なキー：
 #   Ctrl-T でファイル/ディレクトリを選んで現在のコマンドラインへ挿入
@@ -49,10 +51,14 @@ if command -v zoxide >/dev/null 2>&1; then
 fi
 
 # zsh 補助プラグイン（sheldon）を読み込む
-export ZSH_AUTOSUGGEST_USE_ASYNC=1
+export ZSH_AUTOSUGGEST_USE_ASYNC=0
 if command -v sheldon >/dev/null 2>&1; then
   eval "$(sheldon source)"
 fi
+
+# zsh-autosuggestions が上書きする Ctrl+N/P を解除
+bindkey "^P" up-line-or-history
+bindkey "^N" down-line-or-history
 
 # tmux 下ペインで NVIM_SOCKET_PATH が渡された場合は nvr 経由で上ペインの nvim を使う。
 if [ -n "${NVIM_SOCKET_PATH:-}" ]; then
@@ -67,3 +73,6 @@ fi
 
 # ブラウザは Windows 側で既定に設定されたブラウザを使用
 export BROWSER='/mnt/c/Windows/explorer.exe'
+
+# .zshrc.localがあれば読む
+[ -f "${HOME}/.zshrc.local" ] && source "${HOME}/.zshrc.local"

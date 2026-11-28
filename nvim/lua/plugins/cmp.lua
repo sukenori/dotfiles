@@ -1,178 +1,230 @@
--- cmp.lua — nvim-cmp（入力補完ポップアップ）の設定
+-- cmp.lua — nvim-cmp（入力補完ポップアップ）の共通設定
+--
+-- ここに置くのは「どのプロジェクトでも使う」補完だけ。
+-- 過去解答の横断検索・ライブラリのinclude/import・Snippet一覧検索は
+-- Telescope 側（プロジェクトローカル設定）へ置き、cmp は LSP と
+-- LuaSnip という共通で安全な二本柱だけを使う。
+--
+-- ジェネリック判定について
+-- ------------------------
+-- nimlangserver の補完結果では、HashSet のような型について
+-- 「ジェネリック型である」という情報を安定して取得できなかった。
+-- detail / documentation / hover を使って動的に判定する方式は採用しない。
+--
+-- 代わりに、AtCoder でよく使う Nim 標準ライブラリのジェネリック型・関数を
+-- 下の明示的な一覧で管理する。
+--
+--   newSeq を確定      -> newSeq[]() （カーソルは [] の中）
+--   HashSet を確定     -> HashSet[]  （カーソルは [] の中）
+--   通常の関数 foo を確定 -> foo()    （カーソルは () の中）
+--   通常の型 int を確定   -> int       （何も追加しない）
+--
+-- 一覧に無いジェネリックを使いたくなった場合だけ、対応する表に
+-- 名前 = true を一行追加する。LSP への問い合わせ・待ち時間・タイムアウトは
+-- 一切無いため、確定と同時に処理される。
+
+local DEBUG = false
+local DEBUG_LOG_PATH = vim.fn.stdpath("state") .. "/cmp_debug.log"
+
+-- 関数・テンプレート用。
+-- 確定時に []() を入れる名前を列挙する。
+--
+-- 例: newSeq[int](n)
+--
+-- 型推論だけでも呼べる関数をここに加えるかは好みでよい。
+-- 不要なら該当行を削除すれば、通常どおり () だけが入る。
+local GENERIC_CALLABLES = {
+  newSeq = true,
+  newSeqOfCap = true,
+  newSeqUninit = true,
+  newSeqWith = true,
+
+  initHashSet = true,
+  initOrderedSet = true,
+  initTable = true,
+  initOrderedTable = true,
+  initCountTable = true,
+  initDeque = true,
+  initHeapQueue = true,
+  initCritBitTree = true,
+  initRingBuffer = true,
+}
+
+-- 型用。
+-- 確定時に [] を入れる名前を列挙する。
+--
+-- 例: var s: HashSet[int]
+--
+-- seq / array / set は Nim の組み込み構文として補完候補の kind が
+-- Class ではない場合もある。その場合この表にあっても本設定は介入せず、
+-- 普通に自分で [] を書く。HashSet / Table / Option などの LSP 型候補が
+-- この設定の主な対象。
+local GENERIC_TYPES = {
+  HashSet = true,
+  OrderedSet = true,
+  Table = true,
+  OrderedTable = true,
+  CountTable = true,
+  Deque = true,
+  HeapQueue = true,
+  CritBitTree = true,
+  RingBuffer = true,
+  Option = true,
+  Future = true,
+  FlowVar = true,
+  Channel = true,
+  Complex = true,
+  Rational = true,
+  Slice = true,
+  HSlice = true,
+}
 
 return {
   "hrsh7th/nvim-cmp",
   dependencies = {
-    "L3MON4D3/LuaSnip",         -- スニペットエンジン
-    "saadparwaiz1/cmp_luasnip", -- LuaSnip を補完ソースとして使うためのアダプタ
-    "hrsh7th/cmp-nvim-lsp",     -- LSP を補完ソースとして使うためのアダプタ
+    "L3MON4D3/LuaSnip",
+    "saadparwaiz1/cmp_luasnip",
+    "hrsh7th/cmp-nvim-lsp",
   },
   config = function()
     local cmp = require("cmp")
     local luasnip = require("luasnip")
-    local uv = vim.uv or vim.loop
-    local line_rg_file_glob = (type(vim.g.user_line_rg_file_glob) == "string" and vim.g.user_line_rg_file_glob ~= "")
-      and vim.g.user_line_rg_file_glob
-      or nil
-    local startswith = vim.startswith or function(s, prefix)
-      return s:sub(1, #prefix) == prefix
-    end
 
-    -- .nvim/ripgrep_scope_dirs.txt から検索スコープを
-    local function find_scope_file(bufnr)
-      local function find_from(start_path)
-        if not start_path or start_path == "" then
-          return nil
-        end
-
-        local found = vim.fs.find(".nvim/ripgrep_scope_dirs.txt", {
-          path = start_path,
-          upward = true,
-        })[1]
-
-        if found and vim.fn.filereadable(found) == 1 then
-          return found
-        end
-
-        return nil
-      end
-
-      local bufname = vim.api.nvim_buf_get_name(bufnr or 0)
-      if bufname ~= "" then
-        local abs = vim.fn.fnamemodify(bufname, ":p")
-        local real = uv.fs_realpath(abs) or abs
-        local from_buf = find_from(vim.fs.dirname(real))
-        if from_buf then
-          return from_buf
-        end
-      end
-
-      return find_from(uv.cwd())
-    end
-
-    local function priority_scope_dirs(bufnr)
-      local scope_file = find_scope_file(bufnr)
-      if not scope_file then
-        return {}
-      end
-
-      local dirs = {}
-      local seen = {}
-
-      for _, line in ipairs(vim.fn.readfile(scope_file)) do
-        local dir = vim.trim(line)
-        if dir ~= "" and not dir:match("^#") then
-          dir = vim.fn.expand(dir)
-          if vim.fn.isdirectory(dir) == 1 and not seen[dir] then
-            seen[dir] = true
-            table.insert(dirs, dir)
-          end
-        end
-      end
-
-      return dirs
-    end
-
-    -- ripgrep を行単位で利用するカスタムソース
-    local cp_source = {}
-    function cp_source:new()
-      return setmetatable({}, { __index = cp_source })
-    end
-
-    function cp_source:get_keyword_pattern()
-      -- 空白以外の文字からカーソル位置までを「ひと塊のキーワード」として扱う
-      return [[\S.*]]
-    end
-
-    function cp_source:complete(request, callback)
-      local input = request.context.cursor_before_line:sub(request.offset)
-      input = vim.trim(input)
-
-      local dirs = priority_scope_dirs(request.context.bufnr)
-      if #dirs == 0 then
-        callback({ items = {}, isIncomplete = false })
-        return
-      end
-
-      -- 固定文字列検索で記号をそのまま扱う。
-      local cmd = {
-        "rg",
-        "-F",
-        "--no-heading",
-        "--no-filename",
-        "--smart-case",
-        "--color=never",
-        input,
-      }
-      if line_rg_file_glob then
-        table.insert(cmd, "--glob")
-        table.insert(cmd, line_rg_file_glob)
-      end
-      for _, dir in ipairs(dirs) do
-        table.insert(cmd, dir)
-      end
-
-      local function build_items(stdout, code)
-        local items = {}
-        if code == 0 and stdout then
-          local seen = {}
-          for line in string.gmatch(stdout, "[^\r\n]+") do
-            local text = vim.trim(line)
-            if #text > #input and startswith(text, input) and not seen[text] then
-              seen[text] = true
-              table.insert(items, {
-                label = text,
-                insertText = text,
-                kind = cmp.lsp.CompletionItemKind.Text,
-              })
-            end
-          end
-        end
-
-        return items
-      end
-
-      vim.system(cmd, { text = true }, function(obj)
-        local items = build_items(obj.stdout, obj.code)
-
-        vim.schedule(function()
-          callback({ items = items, isIncomplete = false })
-        end)
-      end)
-    end
-
-    cmp.register_source("line_rg", cp_source:new())
-
-    -- 補完候補の情報源（上から優先度が高い）
+    -- プロジェクトローカル設定では cmp.setup.buffer() を使って、
+    -- 必要ならこの共通 source に追加の source を重ねられる。
     local function build_sources()
       return cmp.config.sources({
-        { name = "luasnip" },  -- スニペット
-        { name = "nvim_lsp" }, -- LSP
-        { name = "line_rg" },
+        { name = "luasnip" },
+        { name = "nvim_lsp" },
       })
     end
 
+    -- Function / Method を確定した直後に、利用可能なら lsp_signature、
+    -- なければ標準の signatureHelp を開く。
+    local function trigger_signature_help()
+      vim.schedule(function()
+        local ok, lsp_signature = pcall(require, "lsp_signature")
+        if ok then
+          lsp_signature.toggle_float_win()
+        else
+          vim.lsp.buf.signature_help()
+        end
+      end)
+    end
+
+    -- CompletionItemKind の数値を名前へ戻す。DEBUG 時のログ表示専用。
+    local kind_names = {}
+    for name, value in pairs(cmp.lsp.CompletionItemKind) do
+      if type(value) == "number" then
+        kind_names[value] = name
+      end
+    end
+
+    -- LSP によっては label が "sets.HashSet" のようにモジュール名付きで
+    -- 来る可能性もあるため、最後の識別子でも表を引けるようにする。
+    local function is_listed(list, label)
+      if list[label] then
+        return true
+      end
+      local short_name = label:match("([%a_][%w_]*)$")
+      return short_name ~= nil and list[short_name] == true
+    end
+
+    -- 入力した文字列の末尾から cursor_offset_from_end 文字だけ左へ移動する。
+    -- []() を入れた場合は左へ3文字移動して [] の中央へ、
+    -- () を入れた場合は左へ1文字移動して () の中央へ置く。
+    local function insert_and_place_cursor(text, cursor_offset_from_end)
+      local keys = text .. string.rep("<Left>", cursor_offset_from_end)
+      local termcodes = vim.api.nvim_replace_termcodes(keys, true, false, true)
+      vim.api.nvim_feedkeys(termcodes, "n", false)
+    end
+
+    -- 一覧に無い候補を後で見つけるための任意ログ。
+    -- 通常は DEBUG = false のままでよい。
+    local function log_debug(label, kind_name, matched)
+      if not DEBUG then
+        return
+      end
+
+      local file = io.open(DEBUG_LOG_PATH, "a")
+      if file then
+        file:write(string.format(
+          "[%s] label=%s kind=%s generic_list_match=%s\n",
+          os.date("%H:%M:%S"),
+          label,
+          kind_name or "?",
+          tostring(matched)
+        ))
+        file:close()
+      end
+    end
+
+    local function on_confirm_done(evt)
+      -- 補完の commit character（例: 候補選択中に . を押す）による確定には
+      -- 介入しない。手動の Enter 確定だけを対象にする。
+      if evt.commit_character then
+        return
+      end
+
+      local entry = evt.entry
+      local item = entry:get_completion_item()
+      local label = item.label or ""
+      local kind = entry:get_kind()
+      local kinds = cmp.lsp.CompletionItemKind
+
+      local is_callable = kind == kinds.Function or kind == kinds.Method
+      local is_type = kind == kinds.Class
+        or kind == kinds.Struct
+        or kind == kinds.Interface
+
+      if is_callable then
+        local generic = is_listed(GENERIC_CALLABLES, label)
+        log_debug(label, kind_names[kind], generic)
+
+        if generic then
+          insert_and_place_cursor("[]()", 3)
+        else
+          insert_and_place_cursor("()", 1)
+        end
+
+        trigger_signature_help()
+        return
+      end
+
+      if is_type then
+        local generic = is_listed(GENERIC_TYPES, label)
+        log_debug(label, kind_names[kind], generic)
+
+        if generic then
+          insert_and_place_cursor("[]", 1)
+        end
+      end
+    end
+
+    cmp.event:on("confirm_done", on_confirm_done)
+
     cmp.setup({
-      -- 候補表示時に先頭を自動選択しない（誤確定を防ぐ）
+      -- 候補を表示しただけでは先頭候補を選択済みにしない。
       preselect = cmp.PreselectMode.None,
       completion = {
         completeopt = "menu,menuone,noinsert,noselect",
       },
 
-      -- スニペットの展開方法を指定
       snippet = {
         expand = function(args)
           luasnip.lsp_expand(args.body)
         end,
       },
 
-      -- キー操作の設定
       mapping = cmp.mapping.preset.insert({
-        ["<C-Space>"] = cmp.mapping.complete(), -- 手動で補完候補を出す
-        ["<C-e>"]     = cmp.mapping.abort(),    -- 補完／選択を中断して抜ける
+        -- Ctrl+Space: 手動で補完候補を出す。
+        ["<C-Space>"] = cmp.mapping.complete(),
 
-        -- next 選択に入り下へ進む、候補が見えていなければ補完を開く
-        ["<C-n>"] = cmp.mapping(function(fallback)
+        -- Ctrl+e: 補完候補を閉じる。
+        ["<C-e>"] = cmp.mapping.abort(),
+
+        -- Ctrl+n: 候補が開いていれば次へ、閉じていれば補完を開く。
+        ["<C-n>"] = cmp.mapping(function()
           if cmp.visible() then
             cmp.select_next_item({ behavior = cmp.SelectBehavior.Select })
           else
@@ -180,7 +232,7 @@ return {
           end
         end, { "i", "s" }),
 
-        -- previous 逆方向（上）に移動
+        -- Ctrl+p: 前の候補へ。候補が無ければ元の動作に戻す。
         ["<C-p>"] = cmp.mapping(function(fallback)
           if cmp.visible() then
             cmp.select_prev_item({ behavior = cmp.SelectBehavior.Select })
@@ -189,33 +241,12 @@ return {
           end
         end, { "i", "s" }),
 
-        -- Tab で次の候補／スニペットの次の入力欄へ移動
-        ["<Tab>"] = cmp.mapping(function(fallback)
-          if cmp.visible() then
-            cmp.select_next_item({ behavior = cmp.SelectBehavior.Select })
-          elseif luasnip.expand_or_jumpable() then
-            luasnip.expand_or_jump()
-          else
-            fallback()
-          end
-        end, { "i", "s" }),
-
-        -- Shift+Tab で前の候補へ移動
-        ["<S-Tab>"] = cmp.mapping(function(fallback)
-          if cmp.visible() then
-            cmp.select_prev_item({ behavior = cmp.SelectBehavior.Select })
-          elseif luasnip.jumpable(-1) then
-            luasnip.jump(-1)
-          else
-            fallback()
-          end
-        end, { "i", "s" }),
-
-        -- Enter は「候補を明示選択している時だけ確定」し、未選択なら通常改行へフォールバック
+        -- Enter: 明示的に選んだ候補だけ確定する。
+        -- 未選択なら通常の改行を行うため、意図しない補完確定を防げる。
         ["<CR>"] = cmp.mapping(function(fallback)
           if cmp.visible() then
-            local entry = cmp.get_selected_entry()
-            if entry then
+            local selected = cmp.get_selected_entry()
+            if selected then
               cmp.confirm({ select = false })
               return
             end
@@ -223,11 +254,9 @@ return {
           fallback()
         end, { "i", "s" }),
 
-        -- forward ドキュメントを下にスクロール
-        ["<C-f>"]     = cmp.mapping.scroll_docs(4),
-
-        -- backward ドキュメントを上にスクロール
-        ["<C-b>"]     = cmp.mapping.scroll_docs(-4),
+        -- 補完ドキュメントをスクロールする。
+        ["<C-f>"] = cmp.mapping.scroll_docs(4),
+        ["<C-b>"] = cmp.mapping.scroll_docs(-4),
       }),
 
       sources = build_sources(),

@@ -1,27 +1,39 @@
 -- lsp.lua — LSP（Language Server Protocol）の共通設定
+--
+-- このファイルは言語に共通の設定だけを置く。
+-- nimlangserver の起動設定など、言語・プロジェクトに依存するものは
+-- プロジェクトローカルの .nvim.lua 側に置く。
+--
+-- cmp.lua のジェネリック補完は、nimlangserver の hover / detail に頼らず
+-- 名前の一覧で判定する方式になっている。そのため、このファイルに
+-- hover のタイムアウトや didChange の調整を追加する必要はない。
 
 return {
   "neovim/nvim-lspconfig",
   config = function()
-    -- nvim-cmp が入っている場合は、LSP の補完 capability を共通設定として配布
+    -- Neovim 0.11系以降の vim.lsp.config がある場合、すべてのLSPへ
+    -- nvim-cmp用の補完 capability を共通適用する。
     if vim.lsp and vim.lsp.config then
       local capabilities = vim.lsp.protocol.make_client_capabilities()
       local ok_cmp, cmp_nvim_lsp = pcall(require, "cmp_nvim_lsp")
+
       if ok_cmp then
         capabilities = cmp_nvim_lsp.default_capabilities(capabilities)
       end
+
       vim.lsp.config("*", {
         capabilities = capabilities,
       })
-    end    
+    end
 
-    -- 診断（エラー・警告）の設定
+    -- 診断（エラー・警告）表示の共通設定。
     vim.diagnostic.config({
-      virtual_text = {   -- 行の右端に表示されるインラインの診断テキスト（バーチャルテキスト）の設定
-        source = "if_many",  -- ソースが複数ある時はソース名を表示
-        spacing = 1,  -- コード本体とバーチャルテキストの間隔を1に
+      virtual_text = {
+        -- 複数の診断ソースがある場合だけソース名を表示する。
+        source = "if_many",
+        spacing = 1,
       },
-      underline = true,       -- 問題のある箇所に下線を引く
+      underline = true,
       signs = {
         text = {
           [vim.diagnostic.severity.ERROR] = "E",
@@ -30,41 +42,38 @@ return {
           [vim.diagnostic.severity.HINT] = "H",
         },
       },
-      update_in_insert = true,  -- 入力中も診断を更新して、位置と内容を追従させる
-      severity_sort = true,   -- 重要度の高い診断を優先して扱う
+      -- 入力中も診断を更新する。競技プログラミングでは型エラーをすぐ見られる。
+      update_in_insert = true,
+      severity_sort = true,
       float = {
-        border = "rounded",  -- ポップアップの枠線を角丸に
+        border = "rounded",
         source = "if_many",
-        scope = "cursor",   -- 行全体ではなく、現在カーソルが乗っている位置のエラーのみを表示
-        focus = false,  -- カーソルのフォーカスをエディタ側に残す
+        scope = "cursor",
+        focus = false,
       },
     })
 
-    -- LSP が各バッファにアタッチしたときに、そのバッファ専用のキーマップをグローバルに設定する
+    -- LSPがバッファへ接続した時だけ有効にするbuffer-localキーマップ。
     vim.api.nvim_create_autocmd("LspAttach", {
-      -- 同じ種類の autocommand を UserLspKeymaps にまとめて重複を防ぐ
-      -- clear = true にして再読み込み時に古い定義が残らないようにする
       group = vim.api.nvim_create_augroup("UserLspKeymaps", { clear = true }),
-      callback = function(ev) -- LSP がアタッチされた時に実行されるコールバック関数
-        -- 今アタッチされたバッファだけに効く buffer-local keymap を作るにあたっての共通オプション
+      callback = function(ev)
         local opts = { buffer = ev.buf, silent = true }
-        -- カーソル位置のシンボルについて、型情報や説明を小さなウィンドウで表示する
+
+        -- カーソル位置の型情報・説明を表示する。
         vim.keymap.set("n", "K", vim.lsp.buf.hover, opts)
-        -- カーソル位置の定義元へジャンプする
+
+        -- 定義・宣言・参照・実装へ移動する。
         vim.keymap.set("n", "gd", vim.lsp.buf.definition, opts)
-        -- カーソル位置の宣言元へジャンプする
         vim.keymap.set("n", "gD", vim.lsp.buf.declaration, opts)
-        -- カーソル位置のシンボルがどこで参照されているか一覧する
         vim.keymap.set("n", "gr", vim.lsp.buf.references, opts)
-        -- カーソル位置のインターフェースの実装場所へジャンプする
         vim.keymap.set("n", "gi", vim.lsp.buf.implementation, opts)
-        -- 変数名などをプロジェクト全体で安全に変更する
+
+        -- リネーム、コードアクション。
         vim.keymap.set("n", "<Leader>rn", vim.lsp.buf.rename, opts)
-        -- その場で実行できる自動importの追加やエラーの自動修正などのメニュー（code action）を表示する
         vim.keymap.set("n", "<Leader>ca", vim.lsp.buf.code_action, opts)
-        -- 1つ前のエラーや警告に移動する
+
+        -- 前後の診断へ移動する。
         vim.keymap.set("n", "[d", vim.diagnostic.goto_prev, opts)
-        -- 1つ次のエラーや警告に移動する
         vim.keymap.set("n", "]d", vim.diagnostic.goto_next, opts)
       end,
     })
