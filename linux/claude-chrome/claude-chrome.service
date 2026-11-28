@@ -1,0 +1,17 @@
+[Unit]
+Description=Muse dedicated Chrome on WSL (virtual display :99)
+Requires=claude-xvfb.service
+After=claude-xvfb.service graphical-session.target
+
+[Service]
+Type=simple
+Environment=DISPLAY=:99
+Environment=XDG_RUNTIME_DIR=/mnt/wslg/runtime-dir
+Environment=DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus
+ExecStart=/usr/bin/google-chrome --no-first-run --ozone-platform=x11
+ExecStartPost=/usr/bin/env DISPLAY=:99 PYTHONPATH=/home/sukenori/tools/pylib /usr/bin/python3 /home/sukenori/tools/muse-autoconnect.py
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target

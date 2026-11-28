@@ -73,3 +73,24 @@ echo "Docker の権限設定が完了しました。初回は VS Code を閉じ�
 
 # 最新化済み dotfiles から base image を通常 user として build する。
 sudo docker build -t base-image -f "$SCRIPT_DIR/Dockerfile" "$SCRIPT_DIR"
+
+# Muse 専用 Chrome の常駐（仮想ディスプレイ :99 で表示を分離する）
+# 必要なパッケージを入れる
+if ! command -v Xvfb >/dev/null 2>&1; then
+  sudo apt-get install -y xvfb x11vnc
+fi
+
+# X11 自動操作用のライブラリをユーザ領域に置く
+if [ ! -d "$HOME/tools/pylib/Xlib" ]; then
+  mkdir -p "$HOME/tools/pylib"
+  pip3 download python-xlib six -d /tmp/pylib-dl >/dev/null
+  for w in /tmp/pylib-dl/*.whl; do python3 -m zipfile -e "$w" "$HOME/tools/pylib/"; done
+fi
+
+# systemd ユーザーユニットと自動接続スクリプトを配置する
+mkdir -p "$HOME/.config/systemd/user" "$HOME/tools"
+ln -sfn "$SCRIPT_DIR/linux/claude-chrome/claude-xvfb.service" "$HOME/.config/systemd/user/claude-xvfb.service"
+ln -sfn "$SCRIPT_DIR/linux/claude-chrome/claude-chrome.service" "$HOME/.config/systemd/user/claude-chrome.service"
+ln -sfn "$SCRIPT_DIR/linux/claude-chrome/muse-autoconnect.py" "$HOME/tools/muse-autoconnect.py"
+systemctl --user daemon-reload
+systemctl --user enable claude-xvfb.service claude-chrome.service
