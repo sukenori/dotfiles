@@ -91,6 +91,7 @@ fi
 mkdir -p "$HOME/.config/systemd/user" "$HOME/tools"
 ln -sfn "$SCRIPT_DIR/linux/claude-chrome/claude-xvfb.service" "$HOME/.config/systemd/user/claude-xvfb.service"
 ln -sfn "$SCRIPT_DIR/linux/claude-chrome/claude-chrome.service" "$HOME/.config/systemd/user/claude-chrome.service"
+ln -sfn "$SCRIPT_DIR/linux/claude-chrome/claude-chrome-desktop.service" "$HOME/.config/systemd/user/claude-chrome-desktop.service"
 ln -sfn "$SCRIPT_DIR/linux/claude-chrome/muse-autoconnect.py" "$HOME/tools/muse-autoconnect.py"
 systemctl --user daemon-reload
 systemctl --user enable claude-xvfb.service claude-chrome.service
